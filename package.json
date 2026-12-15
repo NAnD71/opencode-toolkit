@@ -1,0 +1,14 @@
+{
+  "name": "opencode-session-handoff",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenCode V2 plugin & skill for dispatching parallel sessions with explicit provider/model/effort, event-driven monitoring, relaying messages, and fetching full assistant turns.",
+  "exports": {
+    ".": "./index.js"
+  },
+  "scripts": {
+    "install:opencode": "node scripts/install.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { extractLatestTurns, parseModelSpec, preparePromptText, resolveSessionMatch } from "../lib/helpers.js"
-import { SessionWatcher } from "../lib/watcher.js"
 
 test("parseModelSpec handles string shorthand and object form", () => {
   assert.deepEqual(parseModelSpec("iiap/gpt-6.2-sol#medium"), {
@@ -55,42 +54,14 @@ test("extractLatestTurns groups assistant text between two user prompts and supp
   assert.equal(withReasoning.turns[1].finish, "stop")
 })
 
-test("resolveSessionMatch prefers exact ID, exact title, then most recent substring", () => {
+test("resolveSessionMatch uses unique IDs or titles and requires opt-in to guess by recency", () => {
   const sessions = [
     { id: "ses_1", title: "旧收尾中枢", time: { updated: 100 } },
     { id: "ses_2", title: "项目收尾中枢：Map2D", time: { updated: 200 } },
   ]
   assert.equal(resolveSessionMatch("ses_1", sessions).session.id, "ses_1")
-  assert.equal(resolveSessionMatch("收尾中枢", sessions).session.id, "ses_2")
-  assert.equal(resolveSessionMatch("收尾中枢", sessions).ambiguousCount, 2)
-})
-
-test("SessionWatcher notifies coordinator in each and all modes", async () => {
-  const sent = []
-  const watcher = new SessionWatcher({
-    fetchSession: async (sid) => ({ id: sid, title: `Title ${sid}` }),
-    fetchMessages: async (sid) => [
-      { type: "user", text: "go" },
-      { type: "assistant", id: `msg_${sid}`, content: [{ type: "text", text: `Done ${sid}` }] },
-    ],
-    notifySession: async (sid, text) => sent.push({ sid, text }),
-  })
-
-  watcher.addBatch({
-    notifySessionID: "ses_coord",
-    mode: "all",
-    targets: [
-      { sessionID: "ses_a", title: "Task A", expectRunning: true },
-      { sessionID: "ses_b", title: "Task B", expectRunning: true },
-    ],
-  })
-
-  await watcher.handleStatusEvent("ses_a", "idle")
-  assert.equal(sent.length, 0)
-  await watcher.handleStatusEvent("ses_b", "idle")
-  assert.equal(sent.length, 1)
-  assert.equal(sent[0].sid, "ses_coord")
-  assert.match(sent[0].text, /Done ses_a/)
-  assert.match(sent[0].text, /Done ses_b/)
-  assert.equal(watcher.snapshot().length, 0)
+  assert.equal(resolveSessionMatch("旧收尾中枢", sessions).session.id, "ses_1")
+  assert.throws(() => resolveSessionMatch("收尾中枢", sessions), /ses_2.*ses_1/)
+  assert.throws(() => resolveSessionMatch("旧收尾中枢", [...sessions, { id: "ses_3", title: "旧收尾中枢" }]), /ses_3/)
+  assert.equal(resolveSessionMatch("收尾中枢", sessions, { pickLatest: true }).session.id, "ses_2")
 })

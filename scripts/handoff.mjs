@@ -1,22 +1,14 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
+import { CLI, renderReplies, sessionReplies } from "../lib/history.js"
 import {
-  extractLatestTurns,
-  formatTurnsMarkdown,
   parseModelSpec,
   preparePromptText,
   prepareWorktree,
   resolveSessionMatch,
 } from "../lib/helpers.js"
-
-const CLI =
-  process.env.OPENCODE_CLI ||
-  (process.platform === "win32"
-    ? "C:\\Users\\nand\\AppData\\Local\\Programs\\ai.opencode.desktop\\resources\\opencode-cli.exe"
-    : "opencode")
 
 function apiGet(apiPath) {
   const out = execFileSync(CLI, ["api", "get", apiPath], {
@@ -52,10 +44,10 @@ function parseFlags(argv) {
 }
 
 function resolveSession(ref) {
-  if (String(ref).startsWith("ses_")) return { id: ref, title: ref }
+  if (String(ref).startsWith("ses_")) return apiGet(`/api/session/${encodeURIComponent(ref)}`).data
   const res = apiGet("/api/session?limit=100")
   const sessions = Array.isArray(res) ? res : res?.data ?? res?.items ?? []
-  return resolveSessionMatch(ref, sessions).session
+  return resolveSessionMatch(ref, sessions, { pickLatest: flags["pick-latest"] === true }).session
 }
 
 const [cmd, ...rest] = process.argv.slice(2)
@@ -84,9 +76,7 @@ if (cmd === "list") {
 } else if (cmd === "replies") {
   if (!flags.session) throw new Error("--session <id|keyword> is required")
   const target = resolveSession(flags.session)
-  const ctxRes = apiGet(`/api/session/${target.id}/context`)
-  const messages = Array.isArray(ctxRes) ? ctxRes : ctxRes?.data ?? ctxRes?.messages ?? []
-  const { totalTurns, turns } = extractLatestTurns(messages, {
+  const result = await sessionReplies(target, {
     turns: Number(flags.turns || 1),
     fromTurn: flags["from-turn"] ? Number(flags["from-turn"]) : undefined,
     toTurn: flags["to-turn"] ? Number(flags["to-turn"]) : undefined,
@@ -94,23 +84,10 @@ if (cmd === "list") {
     includeTools: Boolean(flags.tools),
     includeMeta: Boolean(flags.meta),
   })
-  const format = flags.format === "json" ? "json" : "markdown"
-  const payload =
-    format === "json"
-      ? JSON.stringify({ sessionID: target.id, title: target.title, totalTurns, turns }, null, 2)
-      : formatTurnsMarkdown({ sessionID: target.id, title: target.title, totalTurns, turns })
-  if (flags.file) {
-    const rangeTag = turns.length ? `turns-${turns[0].turnIndex}-${turns[turns.length - 1].turnIndex}` : "turns-empty"
-    const outPath =
-      typeof flags.file === "string"
-        ? path.resolve(flags.file)
-        : path.join(os.tmpdir(), "opencode", "handoff-replies", `${target.id}-${rangeTag}.${format === "json" ? "json" : "md"}`)
-    fs.mkdirSync(path.dirname(outPath), { recursive: true })
-    fs.writeFileSync(outPath, payload, "utf8")
-    console.log(JSON.stringify({ sessionID: target.id, totalTurns, filePath: outPath, bytes: Buffer.byteLength(payload, "utf8") }, null, 2))
-  } else {
-    process.stdout.write(payload)
-  }
+  const output = renderReplies(target, result, {
+    format: flags.format, mode: flags.file ? "file" : "inline", outputFile: typeof flags.file === "string" ? flags.file : undefined,
+  })
+  process.stdout.write(typeof output === "string" ? output : JSON.stringify(output))
 } else if (cmd === "relay") {
   if (!flags.session || !flags.text) throw new Error("--session and --text are required")
   const target = resolveSession(flags.session)

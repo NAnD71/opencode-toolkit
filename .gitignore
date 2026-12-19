@@ -1,3 +1,12 @@
 node_modules/
 .DS_Store
 *.log
+.env*
+auth.json
+opencode.json*
+output/
+__pycache__/
+*.png
+*.jpg
+*.jpeg
+*.webp

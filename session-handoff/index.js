@@ -277,7 +277,7 @@ export default {
 
       editor.add({
         name: "watch",
-        description: "监控已有会话，已空闲立即回报。",
+        description: "监控已有会话，已空闲立即回报；list 核对并补发漏报。",
         options: { namespace: "handoff", codemode: true },
         input: {
           type: "object",
@@ -297,7 +297,7 @@ export default {
         },
         execute: async (input, context) => {
           if (input.action === "list") {
-            return jsonResult({ watches: watcher.snapshot() })
+            return jsonResult({ watches: await watcher.reconcile() })
           }
           if (input.action === "remove") {
             const removed = await watcher.removeBatch(input.watchID)
@@ -341,32 +341,7 @@ export default {
       console.error("[session-handoff] skill registration failed:", error)
     }
 
-    // Subscribe to real-time session status transitions for zero-polling monitoring.
-    const controller = new AbortController()
-    void (async () => {
-      try {
-        for await (const event of ctx.event.subscribe({
-          types: ["session.status"],
-          signal: controller.signal,
-        })) {
-          try {
-            const sid = event?.data?.sessionID
-            const statusType = event?.data?.status?.type ?? event?.data?.status
-            if (sid && statusType) {
-              await watcher.handleStatusEvent(sid, statusType)
-            }
-          } catch (error) {
-            console.error("[session-handoff] status event handling failed:", error)
-          }
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) {
-          console.error("[session-handoff] event subscription failed:", error)
-        }
-      }
-    })()
-
-    void watcher.restore()
-    return () => { controller.abort(); return watcher.tail }
+    watcher.start()
+    return () => watcher.stop()
   },
 }

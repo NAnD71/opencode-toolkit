@@ -16,7 +16,7 @@ export async function sessionReplies(session, options, ctx) {
   return readTurns(async args => {
     if (ctx?.session.message?.list) return ctx.session.message.list({ sessionID, ...args })
     const url = `/api/session/${encodeURIComponent(sessionID)}/message?${new URLSearchParams(args)}`
-    const { stdout } = await run(CLI, ["api", "get", url], { maxBuffer: 64 * 1024 * 1024, windowsHide: true })
+    const { stdout } = await run(CLI, ["api", "get", url], { maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: 30_000 })
     return JSON.parse(stdout)
   }, session, options)
 }
@@ -72,7 +72,7 @@ export async function readTurns(list, session, options = {}) {
         if (m.id === left) inside = true
       }
       if (!inside) continue
-      if (m.type === "user") selected.push(m)
+      if (m.type === "user" || (options.monitor && ["idle", "compaction", "synthetic", "shell"].includes(m.type))) selected.push(m)
       if (m.type === "assistant") selected.push({ ...m, content: m.content.filter(p =>
         p.type === "text" || (options.includeTools && p.type === "tool") || (options.includeReasoning && p.type === "reasoning")) })
       if (reverse && m.id === left) break outer
@@ -83,7 +83,29 @@ export async function readTurns(list, session, options = {}) {
   if (result.totalTurns !== end - start + 1 || selected[0]?.id !== left || selected.filter(m => m.type === "user").at(-1)?.id !== ids[end - 1]) {
     throw new Error("读取期间会话历史发生变化，请重试")
   }
-  return { totalTurns, turns: result.turns.map(t => ({ ...t, turnIndex: t.turnIndex + start - 1 })) }
+  const reply = { totalTurns, turns: result.turns.map(t => ({ ...t, turnIndex: t.turnIndex + start - 1 })) }
+  if (options.monitor) {
+    // Only inspect the requested turn, not the outcome of a later queued prompt.
+    const last = selected.at(-1)
+    if (last.type === "idle") {
+      let i = selected.length - 1
+      // A failed execution may be followed immediately by an empty success.
+      // Never cross an assistant message, synthetic input or turn boundary.
+      while (selected[i].outcome === "succeeded" && selected[i - 1]?.type === "idle") i--
+      const terminal = selected[i]
+      const previous = selected[i - 1]
+      reply.outcome = terminal.outcome
+      if (terminal.outcome === "succeeded") {
+        if (previous?.type === "compaction") reply.pending = true
+        else if (previous?.type !== "assistant" || (previous.finish && previous.finish !== "stop") ||
+          !previous.content.some(p => p.type === "text" && p.text?.trim())) reply.outcome = "check-output"
+      }
+      if (terminal.outcome === "failed" && terminal.error?.type === "provider.content-filter" && /^invalid prompt\b/i.test(terminal.error.message)) {
+        reply.outcome = "failed (Invalid prompt)"
+      }
+    } else if (last.type === "compaction") reply.pending = true
+  }
+  return reply
 }
 
 export function renderReplies(session, result, { format = "markdown", mode, outputFile } = {}) {

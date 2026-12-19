@@ -102,6 +102,87 @@ test("failed notification survives reload with the same delivery ID", async () =
   assert.equal(db.size, 0)
 })
 
+test("lost events: reconcile new, busy and idle; retry delivery once with the same ID and stop the timer", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { ctx, sessions, sent } = fixture()
+  const watcher = new SessionWatcher(ctx)
+  sessions.b.time = {}
+  await watcher.addBatch({ notifySessionID: "coord", targets: [{ sessionID: "b", promptID: "u2" }] })
+  const tick = async () => {
+    t.mock.timers.tick(30_000)
+    await watcher.tail
+  }
+  sessions.b.time = busy
+  await tick()
+  assert.equal(watcher.snapshot()[0].targets[0].status, "busy")
+  sessions.b.time = idle
+  const send = ctx.session.synthetic
+  let id
+  ctx.session.synthetic = async req => { id = req.id; throw new Error("offline") }
+  await tick()
+  assert.equal(watcher.snapshot()[0].deliveryError, "offline")
+  ctx.session.synthetic = send
+  await tick()
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].id, id)
+  assert.deepEqual(watcher.snapshot(), [])
+  assert.equal(watcher.timer, undefined)
+  await watcher.stop()
+})
+
+test("failed execution followed by empty success is attributed to its own prompt, even after a later success", async () => {
+  const { ctx, messages, sent, sessions } = fixture()
+  sessions.a.outcome = "succeeded"
+  messages.a.push({ type: "idle", outcome: "failed", error: { type: "provider.content-filter", message: "Invalid prompt: details" } },
+    { type: "idle", outcome: "succeeded" }, user("later"), answer("new reply"), { type: "idle", outcome: "succeeded" })
+  const watcher = new SessionWatcher(ctx)
+  await watcher.addBatch({ notifySessionID: "coord", targets: [{ sessionID: "a", promptID: "u1" }] })
+  assert.match(sent[0].text, /failed \(Invalid prompt\)/)
+  assert.doesNotMatch(sent[0].text, /new reply|details/)
+  await watcher.stop()
+})
+
+test("execution events alone trigger delivery, racing idle events do not resend", async () => {
+  const { ctx, messages, sessions, sent } = fixture()
+  const watcher = new SessionWatcher(ctx)
+  let finish
+  const drained = new Promise(resolve => { finish = resolve })
+  ctx.event.subscribe = async function* ({ types }) {
+    await watcher.addBatch({ notifySessionID: "coord", targets: [{ sessionID: "b" }] })
+    sessions.b.time = idle
+    messages.b.push({ type: "idle", outcome: "interrupted" })
+    for (const type of ["session.execution.interrupted", "session.idle", "session.status"]) {
+      assert.ok(types.includes(type))
+      yield { type, data: { sessionID: "b", status: { type: "idle" } } }
+    }
+    finish()
+  }
+  watcher.start()
+  await drained
+  await watcher.stop()
+  assert.equal(sent.length, 1)
+  assert.match(sent[0].text, /interrupted/)
+})
+
+test("read errors and a compaction idle stay pending until list reconciles the final turn", async () => {
+  const { ctx, sent, tools, messages } = fixture()
+  const stop = await plugin.setup(ctx)
+  const list = ctx.session.message.list
+  ctx.session.message.list = () => { throw new Error("transient") }
+  const caller = { sessionID: "coord" }
+  const added = JSON.parse((await tools.watch({ action: "add", sessions: ["demo"] }, caller)).content)
+  assert.equal(added.targets[0].status, "retry")
+  ctx.session.message.list = list
+  messages.a.push({ type: "compaction" }, { type: "idle", outcome: "succeeded" })
+  await tools.watch({ action: "list" }, caller)
+  assert.equal(sent.length, 0)
+  messages.a.push(answer("final reply"), { type: "idle", outcome: "succeeded" })
+  await tools.watch({ action: "list" }, caller)
+  assert.equal(sent.length, 1)
+  assert.match(sent[0].text, /final reply/)
+  await stop()
+})
+
 test("relay refuses ambiguous recipients before switching; partial dispatch still watches fast successes", async () => {
   const { ctx, sent, tools, sessions } = fixture()
   const caller = { sessionID: "coord" }

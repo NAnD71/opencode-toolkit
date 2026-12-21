@@ -7,25 +7,8 @@ OpenCode V2 的个人工具集。每个一级目录独立维护，仓库不包�
 | [session-handoff](session-handoff/README.md) | `@session-handoff` | 跨会话协作、监控、收取回复 |
 | [imagegen](imagegen/README.md) | `@imagegen` | IIAP 文生图和参考图编辑 |
 | [tripo](tripo/skills/tripo/SKILL.md) | `@tripo` | 国内 Studio 订阅，需独立安装并配对 `browse` |
-| [session-math-fix](session-math-fix/README.md) | 桌面插件 | 补渲染遗漏的 LaTeX 公式，处理被 Markdown 拆开的等式 |
 
 ## 安装与更新
-
-### 桌面插件
-
-公式补渲染插件适用于 **OpenCode Desktop 2.4.1（Electron）**，依赖该版本的 GUI 插件接口和页面结构。使用 `plugin.toml` 的新版桌面端不加载这个 `.cjs` 入口。
-
-```powershell
-git clone https://github.com/NAnD71/opencode-toolkit.git D:\opencode-toolkit
-cd D:\opencode-toolkit
-node install.mjs --desktop
-```
-
-此命令只注册 `session-math-fix`，使用仓库中的预构建文件，无需 `npm install`。若 `~/.config/opencode/plugins/` 已有同名目录，安装器会跳过该插件，原有副本不会随仓库更新。使用 JSONC 时，按[插件说明](session-math-fix/README.md)手动添加目录。
-
-已注册仓库目录的用户可通过 `git pull --ff-only` 更新，在桌面端插件设置中重新加载。卸载时从全局 `opencode.json` 的 `plugins` 中移除对应路径。
-
-### 会话协作、生图和 Tripo
 
 ```powershell
 git clone https://github.com/NAnD71/opencode-toolkit.git D:\opencode-toolkit
@@ -44,4 +27,4 @@ node install.mjs
 
 ## 许可
 
-本仓库的原创代码及文档采用 [MIT 许可](LICENSE)。`session-math-fix` 内含 KaTeX，版权及 MIT 许可声明保留在[构建文件](session-math-fix/desktop.cjs)开头。
+本仓库的原创代码及文档采用 [MIT 许可](LICENSE)。

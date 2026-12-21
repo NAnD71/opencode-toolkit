@@ -1,6 +1,6 @@
 # Session Math Fix · 会话公式补渲染
 
-针对 OpenCode Desktop 2.4.1（Electron）。按[仓库说明](../README.md#桌面插件)安装两个插件，或只将本目录的绝对路径加入全局 `opencode.json(c)` 的 `plugins` 数组，例如 `"D:/opencode-toolkit/session-math-fix"`。
+针对 OpenCode Desktop 2.4.1（Electron）。按[仓库说明](../README.md#桌面插件)安装，或将本目录的绝对路径加入全局 `opencode.json(c)` 的 `plugins` 数组，例如 `"D:/opencode-toolkit/session-math-fix"`。
 
 插件在助手回复的 Markdown 段落完成后，用本地 KaTeX 补渲染公式。它也处理重新打开的历史回复，不改变消息原文或模型提示词。
 

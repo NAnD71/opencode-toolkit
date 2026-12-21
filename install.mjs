@@ -7,7 +7,7 @@ const root = path.dirname(fileURLToPath(import.meta.url))
 const dir = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'opencode')
 const file = path.join(dir, 'opencode.json')
 const desktop = process.argv.includes('--desktop')
-const names = desktop ? ['session-scroll-memory', 'session-math-fix'] : ['session-handoff', 'imagegen']
+const names = desktop ? ['session-math-fix'] : ['session-handoff', 'imagegen']
 const plugins = names.filter(name => {
   const local = path.join(dir, 'plugins', name)
   if (!desktop || !fs.existsSync(local)) return true

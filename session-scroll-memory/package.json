@@ -1,8 +1,0 @@
-{
-  "name": "session-scroll-memory",
-  "description": "会话阅读位置记忆 · OpenCode Desktop 2.4.1",
-  "version": "0.2.0",
-  "license": "MIT",
-  "private": true,
-  "exports": { "./gui-experimental": "./desktop.cjs" }
-}

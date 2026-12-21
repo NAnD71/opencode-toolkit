@@ -1,6 +1,0 @@
-id = "session-scroll-memory"
-name = "会话阅读位置记忆"
-version = "0.1.0"
-contract = "1.15"
-entry = "init.js"
-description = "在同一窗口切回会话时，恢复到上次顶部可见的消息。"

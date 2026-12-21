@@ -64,10 +64,97 @@ test('only allowlisted models are visible, including when errors contain sensiti
   assert.ok(!JSON.stringify(await run({ check: true }, ctx)).includes(fakeKey))
 })
 
-test('untrusted links and invalid image data are rejected without another request', async t => {
+test('invalid links and invalid image data are rejected without another request', async t => {
   let count = 0
-  const ctx = await fixture(t, () => Response.json({ data: [++count === 1 ? { url: 'https://example.org/file' } : { b64_json: 'YWJj' }] }))
-  assert.equal((await run({ prompt: 'test' }, ctx)).error, 'UNTRUSTED_IMAGE_HOST')
+  const ctx = await fixture(t, () => Response.json({ data: [++count === 1 ? { url: 'file:///image' } : { b64_json: 'YWJj' }] }))
+  assert.equal((await run({ prompt: 'test' }, ctx)).error, 'INVALID_IMAGE_URL')
   assert.equal((await run({ prompt: 'test' }, ctx)).stage, 'decode')
   assert.equal(count, 2)
+})
+
+test('three-reference GPT edit accepts signed storage response with one submission and anonymous download', async t => {
+  const calls = []
+  const signed = 'https://storage.example/images/result.jpg?signature=fixture%2Babc'
+  const ctx = await fixture(t, (url, init) => {
+    calls.push({ url: String(url), init })
+    return calls.length === 1 ? Response.json({ data: [{ url: signed }] }) : new Response(jpeg)
+  })
+  const images = ['one.jpg', 'two.jpg', 'three.jpg']
+  for (const file of images) await writeFile(path.join(ctx.directory, file), jpeg)
+  const result = await run({ prompt: 'edit', size: '1024x1536', quality: 'high', images }, { ...ctx, authorize: async () => {} })
+  assert.equal(result.ok, true)
+  assert.deepEqual(calls.map(c => c.url), ['https://www.dogapi.cc/v1/images/edits', signed])
+  const [submit, download] = calls.map(c => c.init)
+  assert.equal(submit.body.get('response_format'), 'b64_json')
+  assert.equal(submit.body.getAll('image[]').length, 3)
+  assert.equal(download.credentials, 'omit')
+  assert.deepEqual(download.headers, { Accept: 'image/*' })
+  assert.equal(download.redirect, 'manual')
+  assert.deepEqual(await readFile(result.file), jpeg)
+  assert.ok(!JSON.stringify(result).includes('signature'))
+})
+
+test('inline image data wins over links and data URLs require no download', async t => {
+  const data = 'data:image/jpeg;base64,' + jpeg.toString('base64')
+  const responses = [{ b64_json: data, url: 'https://example.org' }, { url: data }]
+  const calls = []
+  const ctx = await fixture(t, (url, init) => {
+    calls.push(init)
+    return Response.json({ data: [responses.shift()] })
+  })
+  for (let i = 0; i < 2; i++) {
+    const result = await run({ prompt: 'generate' }, ctx)
+    assert.equal(result.ok, true)
+    assert.deepEqual(await readFile(result.file), jpeg)
+  }
+  assert.equal(calls.length, 2)
+  assert.ok(calls.every(call => !('response_format' in JSON.parse(call.body))))
+})
+
+test('rotating CDN domains and relative locations work across four anonymous redirects', async t => {
+  const calls = []
+  const redirects = ['../image', 'https://edge.example:8443/asset', '//other.example/base/', 'file.jpg?sig=test%2B123']
+  const ctx = await fixture(t, (url, init) => {
+    calls.push({ url: String(url), init })
+    if (calls.length === 1) return Response.json({ data: [{ url: 'https://cdn.example/new/id?sig=start' }] })
+    if (!redirects.length) return new Response(jpeg)
+    return new Response(null, { status: [302, 307, 301, 308][calls.length - 2], headers: { location: redirects.shift() } })
+  })
+  const result = await run({ prompt: 'generate', model: 'banana3' }, ctx)
+  assert.equal(result.ok, true)
+  assert.deepEqual(calls.slice(1).map(c => c.url), ['https://cdn.example/new/id?sig=start', 'https://cdn.example/image',
+    'https://edge.example:8443/asset', 'https://other.example/base/', 'https://other.example/base/file.jpg?sig=test%2B123'])
+  for (const { init } of calls.slice(1)) {
+    assert.equal(init.method, 'GET')
+    assert.equal(init.credentials, 'omit')
+    assert.deepEqual(init.headers, { Accept: 'image/*' })
+    assert.equal(init.redirect, 'manual')
+    assert.equal(init.body, undefined)
+  }
+})
+
+test('invalid redirects and redirect loops stop without leaking links or resubmitting', async t => {
+  let target, posts, gets
+  const ctx = await fixture(t, (url, init) => {
+    if (init.method === 'POST') {
+      posts++
+      return Response.json({ data: [{ url: 'https://storage.example/path?sig=private-value' }] })
+    }
+    gets++
+    return new Response(null, { status: 303, headers: target ? { location: target } : {} })
+  })
+  for (const [location, error, count] of [
+    ['https://user:private-value@cdn.example/path', 'INVALID_IMAGE_URL', 1],
+    ['http://cdn.example/path', 'INVALID_IMAGE_URL', 1],
+    ['', 'INVALID_IMAGE_REDIRECT', 1],
+    ['/loop', 'TOO_MANY_IMAGE_REDIRECTS', 5],
+  ]) {
+    target = location
+    posts = gets = 0
+    const result = await run({ prompt: 'generate' }, ctx)
+    assert.equal(result.stage, 'download')
+    assert.equal(result.error, error)
+    assert.doesNotMatch(JSON.stringify(result), /private-value|\/path|sig=|https?:/)
+    assert.deepEqual([posts, gets], [1, count])
+  }
 })

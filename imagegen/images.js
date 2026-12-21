@@ -5,6 +5,7 @@ import sharp from 'sharp'
 
 // Fixed routing: neither prompts nor project configuration can set the API origin.
 const origin = 'https://www.dogapi.cc'
+const imageRedirects = new Set([301, 302, 303, 307, 308])
 export const providers = ['iiap', 'iiap-cc', 'iiap-gmn']
 export const models = ['gpt-image-2.5', 'banana3', 'gpt-image-2', 'gpt-image-2.6', 'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst']
 export const sizes = ['1024x1024', '1536x1024', '1024x1536']
@@ -16,8 +17,7 @@ const decoder = bytes => sharp(bytes, { limitInputPixels: 32_000_000, failOn: 'w
 class SafeError extends Error {}
 function requireValue(ok, code) { if (!ok) throw new SafeError(code) }
 
-async function request(url, init, signal) {
-  const res = await fetch(url, { ...init, redirect: 'error', signal })
+async function readResponse(res) {
   if (!res.ok) {
     await res.body?.cancel()
     throw new SafeError(`HTTP_${res.status}`)
@@ -38,19 +38,34 @@ async function api(key, endpoint, body, signal) {
     headers['Content-Type'] = 'application/json'
     body = JSON.stringify(body)
   }
-  const bytes = await request(`${origin}/v1/${endpoint}`, { headers, method: body ? 'POST' : 'GET', body }, signal)
+  const res = await fetch(`${origin}/v1/${endpoint}`, {
+    headers, method: body ? 'POST' : 'GET', body, redirect: 'error', signal,
+  })
+  const bytes = await readResponse(res)
   try { return JSON.parse(bytes.toString('utf8')) } catch { throw new SafeError('INVALID_JSON') }
 }
 
 // Ported from astr's run_imagegen.py: prefer inline bytes; never forward credentials to downloads.
 async function imageBytes(item, signal) {
-  if (typeof item?.b64_json === 'string' && item.b64_json) {
-    return Buffer.from(item.b64_json.replace(/^data:image\/[\w+.-]+;base64,/, ''), 'base64')
+  const dataPrefix = /^data:image\/[\w+.-]+;base64,/i
+  const inline = typeof item?.b64_json === 'string' && item.b64_json.trim()
+  if (inline) return Buffer.from(inline.replace(dataPrefix, ''), 'base64')
+  requireValue(typeof item?.url === 'string' && item.url.trim(), 'NO_IMAGE')
+  if (dataPrefix.test(item.url)) return Buffer.from(item.url.replace(dataPrefix, ''), 'base64')
+  // Storage providers can rotate domains. Validate each hop before making a new anonymous GET.
+  let url, location = item.url
+  for (let hops = 0; ; hops++) {
+    try { url = new URL(location, url) } catch { throw new SafeError('INVALID_IMAGE_URL') }
+    requireValue(url.protocol === 'https:' && !url.username && !url.password, 'INVALID_IMAGE_URL')
+    const res = await fetch(url, {
+      method: 'GET', credentials: 'omit', headers: { Accept: 'image/*' }, redirect: 'manual', signal,
+    })
+    if (!imageRedirects.has(res.status)) return readResponse(res)
+    await res.body?.cancel()
+    requireValue(hops < 4, 'TOO_MANY_IMAGE_REDIRECTS')
+    location = res.headers.get('location')
+    requireValue(location?.trim(), 'INVALID_IMAGE_REDIRECT')
   }
-  requireValue(typeof item?.url === 'string', 'NO_IMAGE')
-  const url = new URL(item.url)
-  requireValue(url.origin === origin && !url.username && !url.password, 'UNTRUSTED_IMAGE_HOST')
-  return request(url, { headers: { Accept: 'image/*' } }, signal)
 }
 
 async function editBody(fields, images, directory, authorize) {
@@ -91,6 +106,7 @@ export async function run(input, { keyFor, directory, authorize, abort }) {
     requireValue(sizes.includes(size) && qualities.includes(quality), 'INVALID_OPTIONS')
     requireValue(Array.isArray(images) && images.length <= 4 && /^[\p{L}\p{N}_-]{1,64}$/u.test(name), 'INVALID_INPUT')
     const fields = { model, prompt, quality, size, n: 1 }
+    if (images.length && model === 'gpt-image-2.5' && provider === 'iiap-cc') fields.response_format = 'b64_json'
     const body = images.length ? await editBody(fields, images, directory, authorize) : fields
     const root = await realpath(directory)
     let folder = root
